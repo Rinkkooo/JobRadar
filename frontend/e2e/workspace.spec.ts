@@ -7,7 +7,7 @@ test('demo dashboard, filters and personal workflow use the real API', async ({ 
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
   await expect(page.getByText('Synthetic demo data')).toBeVisible()
-  expect(await page.getByRole('img', { name: 'Publication activity' }).count()).toBe(1)
+  await expect(page.getByRole('img', { name: 'Publication activity' })).toHaveCount(1)
   await page.getByRole('combobox', { name: 'Role', exact: true }).selectOption('Data Engineer')
   await expect(page.getByRole('heading', { name: 'In-demand skills' })).toBeVisible()
   await page.getByRole('link', { name: 'Vacancies', exact: true }).click()
