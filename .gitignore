@@ -14,3 +14,6 @@ artifacts/
 imports/*
 !imports/.gitkeep
 *.dump
+
+# Local learning exercises and agent scratch notes
+/learning/
