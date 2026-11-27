@@ -1,44 +1,47 @@
-# Независимый технический аудит JobRadar
+# JobRadar engineering audit
 
-Дата проверки — 27 ноября 2026 года, Europe/Moscow. Исходный коммит — `61c16345b867fad0d350aba12a563fbfded87e60`, ветка `main`, рабочее дерево чистое, удалённые репозитории отсутствовали. В рабочем стеке на старте были здоровы API, PostgreSQL, ClickHouse, Airflow и веб-сервис. Исходную версию подняли в отдельном worktree и Compose-проекте с новыми томами. Предыдущие отчёты не использовались как доказательства.
+The November 2026 review used isolated Docker Compose stacks, disposable
+PostgreSQL and ClickHouse databases, and a separate browser run against live
+data. See the [verification commands](verification.md) and the
+[architecture notes](architecture.md).
 
-## Находки
+## Verified behavior
 
-| Уровень | Подтверждение | Результат и остаточный риск |
-| --- | --- | --- |
-| BLOCKER | HeadHunter требует регистрацию приложения и учётные данные. В рабочем окружении операторских credentials нет. | Реальный запрос к HeadHunter не выполнялся. Поиск, авторизационные заголовки, обработка страницы, зарплаты и проверка `/me` проверены на контрактных ответах. [Инструкция](live-sources.md#register-with-headhunter) · [Соглашение](https://dev.hh.ru/admin/developer_agreement) |
-| HIGH | Исходный `filter_sql` исключал дубликаты, но не выбирал когорту. После контрольного импорта исходный API PostgreSQL агрегировал 481 запись из `demo` и `local`. | Оба хранилища теперь требуют одну эффективную когорту. Переключение применяется к аналитике, вакансиям, Skill Gap и списку откликов. Смешанный набор проверен на PostgreSQL и ClickHouse. [Код аналитики](../jobradar/analytics.py) |
-| HIGH | В исходном Airflow запуск с 2 входными строками и 1 отклонением записал ETL-статус `partial`, при этом DagRun завершился `success`. | Частичный запуск публикует валидные записи, обновляет ClickHouse и затем завершает DagRun ошибкой. Это воспроизведено на реальном запуске Arbeitnow. [DAG](../dags/jobradar.py) |
-| HIGH | Первый боевой ответ Arbeitnow содержал 300 записей. Валидация отклонила 200. Отдельный диагностический GET показал 100 ссылок `.com` и по 50 ссылок `.co.uk`, `.fr`, `.ch` и `.nl`. Старый валидатор принимал только `.com`. | Белый список расширен до пяти подтверждённых доменов. Тест проверяет исходную ссылку и отсутствие коллизий ID между региональными досками. Исправление ожидает следующего разрешённого планового импорта. Эти 200 строк не включены в результаты. [Адаптер](../jobradar/sources.py) · [Условия Arbeitnow](https://www.arbeitnow.com/terms/) |
-| MEDIUM | После ручной загрузки в исходной версии PostgreSQL вернул 481 строку, а ClickHouse — 480 до синхронизации. Снимок строится отдельно от транзакции записи. | Это воспроизводимая задержка согласованности. Публикация выполняется через staging и атомарный `EXCHANGE TABLES`. После боевых DAG оба движка согласованы на 117 записях. Ручной CLI-импорт требует явного `sync`. Пустая выборка ClickHouse не всегда несёт отметку времени снимка. [Синхронизация](../jobradar/analytics.py) |
-| MEDIUM | Исходный Skill Gap прибавлял прирост к уже округлённому баллу. При весе навыков 2 и двух из трёх совпадений исходное значение `1.3 + 2/3` не достигало порога 2, хотя повторный Match давал 2.0. | Контрфактический балл считается по тем же факторам и округлению, что Job Match. Неизвестные поля вынесены отдельно, география проверяется отдельно от балла. [Регрессия](../tests/test_domain.py) |
-| MEDIUM | Старый ETL группировал точные URL между источниками, сохраняя как отдельные канонические записи разные ID одного источника с одним URL. По разным URL вероятностной склейки нет. | Повторяющиеся канонические URL объединяются внутри одной когорты, включая один источник. Ссылки на разных региональных досках могут представлять одну вакансию. Поиск по конкретному источнику показывает канонического владельца. [ETL](../jobradar/etl.py) |
-| MEDIUM | Исходный API на loopback отдавал профиль без bearer-токена. Локальные исторические версии могли сохранять оригинальные JSON-записи. Долгий `Retry-After` не переживал новый запуск. | Внешнее имя хоста теперь требует токен. Импорт локальных файлов больше не сохраняет сырой payload. Новый дедлайн поставщика сохраняется в PostgreSQL. Профиль и заметки остаются читаемыми для оператора БД и требуют защиты резервных копий. Анонимный режим предназначен для loopback. [API](../jobradar/api.py) · [Хранилище](../jobradar/schema.py) |
-| MEDIUM | На исходной версии прогон 1 млн записей с лимитами 1 CPU, 2 ГиБ RAM и 180 с завершился кодом 124. Sequence дошла до 54 400, запрос в другой сессии увидел 0 зафиксированных вакансий. Строка запуска осталась `running`. | Полный бенчмарк 1 млн не завершён. Откат при убийстве процесса воспроизведён. Новый ETL помечает оставленные запуски `interrupted` при получении общей блокировки, в том числе при следующем пропущенном тике. Глобальная блокировка последовательно пропускает всех писателей и уменьшает параллелизм. |
-| LOW | `exchange_rates` описана как заготовка. В runtime нет конвертации и загрузки курсов. `skill_aliases` заполняется, но матчинг читает словарь Python. | Конвертация не заявляется как рабочая функция. Две схемные заготовки сохранены без миграционного переписывания. Микросервисов, Kafka и отдельной очереди нет. Airflow и ClickHouse нужны полному профилю, облегчённый запуск их исключает. [Архитектура](architecture.md) |
+- A clean clone starts in demo mode without provider credentials. CI runs
+  migrations, the demo Airflow DAG and two Playwright scenarios. The mobile
+  layout passes the existing 420 px width check. The backend suite passed 31 tests.
+- Integration tests use real PostgreSQL and ClickHouse. The review reproduced
+  transaction rollback and concurrent writer serialization, and verified that
+  both stores keep demo and live analytics separate.
+- The live Airflow runs published 117 unique vacancies in both stores. The demo
+  cohort remained separate at 480 records. A browser run opened all ten live-data
+  pages and created and removed a test application.
 
-## Реальная загрузка
+| Source | Fetched | Stored | Rejected |
+| --- | ---: | ---: | ---: |
+| Remotive | 17 | 17 | 0 |
+| Arbeitnow | 300 | 100 | 200 |
 
-Проверены боевые запросы через Airflow, без синтетической подстановки. `Полнота` ниже — число сохранённых записей источника с известным полем. География допуска учитывает явную глобальную доступность и однозначный список стран. Страна вакансии сама по себе не означает право удалённой работы из этой страны.
+## Fixes verified
 
-| Источник | Получено | Сохранено | Отклонено | Роль распознана | Зарплата | Формат работы | Страна | География допуска | Навыки |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Remotive | 17 | 17 | 0 | 1 | 0 | 17 | 0 | 11 | 6 |
-| Arbeitnow | 300 | 100 | 200 | 3 | 0 | 9 | 40 | 0 | 31 |
-| HeadHunter | 0 | 0 | 0 | — | — | — | — | — | — |
+- [ETL and analytics](../jobradar/etl.py) now deduplicate canonical URLs within
+  each cohort. Partial imports publish valid records and refresh ClickHouse before
+  [Airflow](../dags/jobradar.py) marks the run failed.
+- The [Arbeitnow adapter](../jobradar/sources.py) accepts the five regional domains
+  observed during the audit. A regression test covers regional IDs and links.
+- Skill Gap uses the same scoring and rounding as Job Match. Local file imports
+  no longer retain original payloads, and provider retry deadlines survive ETL runs.
 
-В каждой боевой группе число сохранённых записей совпало с числом уникальных внешних ID. Дубликатов по каноническому URL в этом боевом снимке не найдено. После публикации ClickHouse оба хранилища показали 117 записей Live data. Отдельная демовыборка содержит 480 записей. Страница зарплат корректно показывает пустое состояние для боевой когорты. Формат, валюта и gross/net остаются самостоятельными признаками. Примеры распознавания зарплаты и нормализации валют проверены тестами, реальные зарплатные значения в этой загрузке отсутствуют.
+## Limits
 
-Remotive использует отложенную публичную ленту и требует атрибуции. Arbeitnow использует ограниченную первую страницу, региональные ссылки и отдельные условия для коммерческого доступа. HeadHunter ограничен утверждённым объёмом доступа. Статус активности отражает последнее наблюдение и не является проверкой работодателя. [Remotive](https://remotive.com/remote-jobs/api) · [Arbeitnow](https://www.arbeitnow.com/blog/job-board-api) · [HeadHunter](https://hh.ru/article/15116)
-
-## Что действительно проверено
-
-- **Работает.** Чистый запуск, демосидирование, плановый DAG демо, реальные Remotive и Arbeitnow, транзакционная публикация валидной части, блокировка конкурентных писателей, раздельная аналитика PostgreSQL/ClickHouse, настройки источников и Data Health. Откат проверен на PostgreSQL после записи и при завершении процесса. Все 10 страниц открывались в браузере с Live data, тест создал и удалил собственный пробный отклик.
-- **Частично.** Работа Arbeitnow с полным набором регионов проверена регрессией и ожидает очередного HTTP-прогона. HeadHunter проверен на контрактных ответах. Telegram проверен с mock-отправителем. Живая зарплатная аналитика, полное покрытие географии и 1 млн записей не подтверждены. Поиск навыков и профессий основан на словаре и правилах, а не на полном разборе требований.
-- **Только в документации и схеме.** Подключение источников котировок валют и конвертация. Использование таблицы `skill_aliases` как живого пользовательского справочника не реализовано.
-
-На исходном коммите прошли 23 теста Python, после изменений — 31. Интеграционные тесты используют настоящие PostgreSQL и ClickHouse. Проверка Alembic подтвердила соответствие схемы миграциям. Два сценария Playwright прошли на отдельном демостеке, включая переключатель источника через браузер. Ещё один сценарий прошёл на реальных данных и охватил все десять страниц. Сетевые контракты HeadHunter, отдельные ответы API и неопределённая доставка Telegram проверяются имитациями.
-
-На тестовой БД после остановки бенчмарка следующий отключённый тик поменял состояние оставленного запуска на `interrupted`. Число зафиксированных вакансий осталось равным нулю. Проверка Git и Gitleaks не обнаружила ошибок целостности или утечек. npm audit и pip-audit с базой OSV вернули ноль известных уязвимостей для проверенных зависимостей приложения. Сетевой периметр анонимного режима задаёт loopback-публикация в Compose. Для сетевого развёртывания требуется отдельная проверка аутентификации и TLS.
-
-Воспроизводимые команды находятся в [README](../README.md). Для отдельного боевого браузерного сценария задаётся `E2E_LIVE=1`.
+- The 200 Arbeitnow rejects predate the regional-domain fix. Its full live rerun
+  remains unverified. HeadHunter requires operator credentials and was tested
+  with contract fixtures. Telegram delivery was tested with a mock sender.
+- Neither live feed returned a usable salary in this snapshot. Salary analysis
+  depends on source coverage. Currency conversion is unimplemented, and a vacancy
+  location alone does not establish remote-work eligibility.
+- ClickHouse is a separately published snapshot. A manual CLI import requires
+  an explicit sync. The million-record run timed out at 180 seconds with one CPU
+  and 2 GiB of RAM. PostgreSQL rolled back the interrupted writes.
+- The default Compose deployment is intended for loopback. See
+  [operations](operations.md) and [live-source prerequisites](live-sources.md).
