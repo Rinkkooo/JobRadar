@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-export const SOURCES = ['demo', 'local', 'hh', 'remotive']
+export const SOURCES = ['demo', 'local', 'hh', 'remotive', 'arbeitnow']
 export const WORK = ['remote', 'hybrid', 'onsite', 'unknown']
 export const ROLES = ['Data Analyst', 'Data Engineer', 'BI Analyst', 'Analytics Engineer',
   'Data Automation Specialist', 'Python Developer', 'DevOps Engineer', 'ETL Developer']
@@ -8,7 +8,9 @@ export const ENGLISH = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 export const ALERTS = ['match', 'digest', 'salary', 'error']
 export const STAGES = ['planned', 'applied', 'interview', 'offer', 'closed']
 
+export type Dataset = 'demo' | 'real'
 export type Filters = {
+  dataset?: Dataset
   q?: string; role?: string; country?: string; source?: string; work_format?: string
   start?: string; end?: string; salary_only?: boolean
 }
@@ -46,10 +48,11 @@ export type Saved = { id: number; name: string; filters: Filters }
 export type Application = { vacancy_id: number; title: string; employer: string; url: string; stage: string; notes: string; updated_at: string }
 export type Ingestion = {
   id: number; status: string; source: string; received: number; changed: number; rejected: number
-  started_at: string; finished_at: string | null; errors: string[]
+  started_at: string; finished_at: string | null; errors: string[]; rejections: Record<string, number>
 }
 export type Notice = { id: number; status: string; kind: string; message: string; created_at: string }
-export type Settings = { roles: string[]; analytics_engines: string[]; telegram_enabled: boolean }
+export type SourceStatus = { name: string; enabled: boolean; available: boolean; synthetic: boolean; cooldown_hours: number; policy: string | null; retry_at: string | null; last_success?: string | null; last_run?: Ingestion | null }
+export type Settings = { dataset: Dataset; sources: SourceStatus[]; roles: string[]; analytics_engines: string[]; telegram_enabled: boolean }
 
 export function query(values: Record<string, string | boolean | number | null | undefined>) {
   const search = new URLSearchParams()

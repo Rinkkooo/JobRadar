@@ -35,6 +35,10 @@ docker compose down
 
 The last command stops containers and preserves data volumes.
 
+## Live sources
+
+Use the full stack and enable Remotive or Arbeitnow in **Settings → Source updates**. Switch the dataset selector to **Live data** and check the latest run in **Data Health**. See [source operations and HeadHunter registration](docs/live-sources.md) and the [independent technical audit](docs/technical-audit.md).
+
 ## Import local data
 
 Place a file you have permission to store in `imports/`, then run the one-off load from the API container.

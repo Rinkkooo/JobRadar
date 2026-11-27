@@ -3,13 +3,14 @@ import { Activity, Banknote, Bell, BriefcaseBusiness, ChartNoAxesCombined, Globe
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ROLES, useApi } from './api'
-import type { Settings } from './api'
+import type { Dataset, Settings } from './api'
 import { en, ru } from './i18n'
 import type { Language, T } from './i18n'
 import { Market } from './market'
 import { Applications, GapPage, ProfilePage } from './personal'
 import { Health, Notifications, SettingsPage } from './system'
 import { Vacancies } from './vacancies'
+import { Select } from './widgets'
 import './style.css'
 
 const routes = {
@@ -41,10 +42,15 @@ function App() {
   const [lang, setLang] = useState<Language>(localStorage.getItem('jr-lang') === 'ru' ? 'ru' : 'en')
   const [dark, setDark] = useState(localStorage.getItem('jr-dark') === 'true')
   const [warehouse, setWarehouse] = useState(localStorage.getItem('jr-warehouse') === 'clickhouse' ? 'clickhouse' : 'postgres')
+  const [preferredDataset, setPreferredDataset] = useState<Dataset | null>(() => {
+    const saved = localStorage.getItem('jr-dataset')
+    return saved === 'real' || saved === 'demo' ? saved : null
+  })
   const [menu, setMenu] = useState(false)
   const [refresh, retry] = useState(0)
   const settings = useApi<Settings>('/settings', refresh)
   const roles = settings.data?.roles || ROLES
+  const dataset = preferredDataset ?? settings.data?.dataset ?? 'demo'
   const t: T = key => (lang === 'ru' ? ru : en)[key]
   useEffect(() => {
     const hash = () => { setPage(getRoute()); setMenu(false) }
@@ -76,6 +82,8 @@ function App() {
         <div className="crumbs"><button className="button icon-only mobile-menu" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? <X size={19} /> : <Menu size={19} />}</button>
           <span>{t(group)}</span><span>/</span><strong>{t(page)}</strong></div>
         <div className="top-actions">
+          <Select label={t('dataset')} value={dataset} choices={[[ 'demo', t('demoData') ], [ 'real', t('realData') ]]}
+            onChange={v => { setPreferredDataset(v as Dataset); localStorage.setItem('jr-dataset', v) }} />
           <button className="button" aria-label={t('languageToggle')} onClick={() => setLang(lang === 'en' ? 'ru' : 'en')}><Globe size={15} />{lang.toUpperCase()}</button>
           <button className="button icon-only" aria-label={t('themeToggle')} onClick={() => setDark(!dark)}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
         </div>
@@ -84,11 +92,11 @@ function App() {
         <div className="page-title"><h1>{t(page)}</h1><p>{t(routes[page].intro)}</p></div>
         {settings.error?.includes('Authentication') && page !== 'settings' && <a href="#settings" className="token-banner">{t('apiToken')} · {t('settings')}</a>}
         {(['overview', 'market', 'salary'] as const).map(key => page === key &&
-          <Market key={key} page={key} t={t} roles={roles} warehouse={effectiveWarehouse} dark={dark} />)}
-        {page === 'vacancies' && <Vacancies t={t} roles={roles} />}
-        {page === 'gap' && <GapPage t={t} roles={roles} dark={dark} />}
+          <Market key={key + dataset} dataset={dataset} page={key} t={t} roles={roles} warehouse={effectiveWarehouse} dark={dark} />)}
+        {page === 'vacancies' && <Vacancies key={dataset} dataset={dataset} t={t} roles={roles} />}
+        {page === 'gap' && <GapPage key={dataset} dataset={dataset} t={t} roles={roles} dark={dark} />}
         {page === 'profile' && <ProfilePage t={t} roles={roles} />}
-        {page === 'applications' && <Applications t={t} />}
+        {page === 'applications' && <Applications key={dataset} dataset={dataset} t={t} />}
         {page === 'notifications' && <Notifications t={t} settings={settings.data} />}
         {page === 'health' && <Health t={t} />}
         {page === 'settings' && <SettingsPage t={t} lang={lang} setLang={setLang} dark={dark} setDark={setDark}

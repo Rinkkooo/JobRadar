@@ -1,18 +1,18 @@
 import { Activity, Banknote, BriefcaseBusiness, Globe2, Layers3, Map, Sparkles, TrendingUp } from 'lucide-react'
 import { useState } from 'react'
 import { query, useApi } from './api'
-import type { Analytics, Filters } from './api'
+import type { Analytics, Dataset, Filters } from './api'
 import type { T } from './i18n'
 import { ChartPanel, Empty, FilterBar, Load, Provenance, Select, day, format, number } from './widgets'
 
-export function Market({ page, t, roles, warehouse, dark }: {
-  page: 'overview' | 'market' | 'salary'; t: T; roles: string[]; warehouse: string; dark: boolean
+export function Market({ page, t, roles, warehouse, dark, dataset }: {
+  page: 'overview' | 'market' | 'salary'; t: T; roles: string[]; warehouse: string; dark: boolean; dataset: Dataset
 }) {
   const [filters, setFilters] = useState<Filters>({})
   const [refresh, retry] = useState(0)
-  const state = useApi<Analytics>('/analytics' + query({ ...filters, warehouse }), refresh)
+  const state = useApi<Analytics>('/analytics' + query({ ...filters, warehouse, dataset }), refresh)
   return <>
-    <FilterBar filters={filters} setFilters={setFilters} t={t} roles={roles} />
+    <FilterBar filters={filters} setFilters={setFilters} dataset={dataset} t={t} roles={roles} />
     <Load state={state} retry={() => retry(refresh + 1)} t={t}>{data => <>
       <Provenance data={data} t={t} />
       {page === 'overview' && <Overview data={data} dark={dark} t={t} />}

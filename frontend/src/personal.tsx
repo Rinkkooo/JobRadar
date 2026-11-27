@@ -2,7 +2,7 @@ import { ExternalLink, Save } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { ALERTS, api, ENGLISH, query, STAGES, useApi, WORK } from './api'
-import type { Application, Filters, Gap, Profile } from './api'
+import type { Application, Dataset, Filters, Gap, Profile } from './api'
 import type { T } from './i18n'
 import { ChartPanel, day, Empty, FilterBar, format, Load, number, Select } from './widgets'
 import { factorName } from './vacancies'
@@ -12,12 +12,12 @@ const PERIODS = ['hour', 'day', 'week', 'month', 'year', 'unknown']
 const COUNTRIES = ['RU', 'KG', 'KZ', 'US', 'GB', 'DE', 'CA', 'UA', 'UZ', 'GE', 'AM', 'PL', 'FR', 'NL', 'AU']
 const list = (input: string) => input.split(',').map(s => s.trim()).filter(Boolean)
 
-export function GapPage({ t, dark, roles }: { t: T; dark: boolean; roles: string[] }) {
+export function GapPage({ t, dark, roles, dataset }: { t: T; dark: boolean; roles: string[]; dataset: Dataset }) {
   const [filters, setFilters] = useState<Filters>({})
   const [refresh, retry] = useState(0)
-  const state = useApi<Gap>('/skill-gap' + query(filters), refresh)
+  const state = useApi<Gap>('/skill-gap' + query({ ...filters, dataset }), refresh)
   return <>
-    <FilterBar filters={filters} setFilters={setFilters} t={t} roles={roles} />
+    <FilterBar filters={filters} setFilters={setFilters} dataset={dataset} t={t} roles={roles} />
     <Load state={state} t={t} retry={() => retry(refresh + 1)}>{data => <>
       <div className="kpis">{([
         ['sample', data.sample], ['eligible', data.eligible], ['baseline', data.baseline], ['threshold', data.threshold + '%'],
@@ -93,10 +93,10 @@ function ProfileForm({ initial, t, roles, alertsOnly }: { initial: Profile; t: T
   </form>
 }
 
-export function Applications({ t }: { t: T }) {
+export function Applications({ t, dataset }: { t: T; dataset: Dataset }) {
   const [refresh, retry] = useState(0)
   const [page, setPage] = useState(0)
-  const state = useApi<Application[]>('/applications' + query({ limit: 25, offset: page * 25 }), refresh)
+  const state = useApi<Application[]>('/applications' + query({ dataset, limit: 25, offset: page * 25 }), refresh)
   return <Load state={state} retry={() => retry(refresh + 1)} t={t}>{data => <>
     {!data.length ? <section className="panel"><Empty t={t} /></section> : <div className="application-grid">
       {data.map(item => <ApplicationForm key={item.vacancy_id} item={item} t={t} refresh={() => retry(v => v + 1)} />)}</div>}

@@ -1,11 +1,11 @@
 import { ArrowUpRight, Bookmark, Briefcase, ChevronLeft, ChevronRight, Star, Target } from 'lucide-react'
 import { useState } from 'react'
 import { api, query, useApi } from './api'
-import type { Filters, Match, Page, Saved, Vacancy } from './api'
+import type { Dataset, Filters, Match, Page, Saved, Vacancy } from './api'
 import type { Key, T } from './i18n'
 import { day, Empty, FilterBar, format, Load, number, source } from './widgets'
 
-export function Vacancies({ t, roles }: { t: T; roles: string[] }) {
+export function Vacancies({ t, roles, dataset }: { t: T; roles: string[]; dataset: Dataset }) {
   const [filters, setFilters] = useState<Filters>({})
   const [page, setPage] = useState(0)
   const [favorite, setFavorite] = useState(false)
@@ -13,7 +13,7 @@ export function Vacancies({ t, roles }: { t: T; roles: string[] }) {
   const [selected, setSelected] = useState<Vacancy>()
   const [name, setName] = useState('')
   const [message, setMessage] = useState('')
-  const state = useApi<Page>('/vacancies' + query({ ...filters, favorite, offset: page * 25 }), refresh)
+  const state = useApi<Page>('/vacancies' + query({ ...filters, dataset, favorite, offset: page * 25 }), refresh)
   const searches = useApi<Saved[]>('/saved-searches', refresh)
   const match = useApi<Match>(selected ? '/vacancies/' + selected.id + '/match' : '', refresh)
   const change = (value: Filters) => { setPage(0); setFilters(value) }
@@ -21,19 +21,19 @@ export function Vacancies({ t, roles }: { t: T; roles: string[] }) {
     try { await fn(); setMessage(success); retry(v => v + 1) } catch (e) { setMessage((e as Error).message) }
   }
   return <>
-    <FilterBar filters={filters} setFilters={change} roles={roles} t={t} search />
+    <FilterBar filters={filters} setFilters={change} dataset={dataset} roles={roles} t={t} search />
     <div className="toolbar">
       <button className={'button ' + (favorite ? 'selected' : '')} aria-pressed={favorite} onClick={() => { setFavorite(!favorite); setPage(0) }}>
         <Star size={15} /> {t('favorites')}
       </button>
       <details className="advanced"><summary className="button"><Bookmark size={15} />{t('savedSearches')}</summary>
         <div className="panel search-menu">
-          <form onSubmit={e => { e.preventDefault(); void action(() => api('/saved-searches', 'PUT', { name, filters }), t('saved')); setName('') }}>
+          <form onSubmit={e => { e.preventDefault(); void action(() => api('/saved-searches', 'PUT', { name, filters: { ...filters, dataset } }), t('saved')); setName('') }}>
             <input aria-label={t('searchName')} placeholder={t('searchName')} value={name} onChange={e => setName(e.target.value)} maxLength={100} required />
             <button className="button primary">{t('saveSearch')}</button>
           </form>
-          {searches.data?.map(item => <div className="saved-row" key={item.id}>
-            <button className="text-button" onClick={() => change(item.filters)}>{item.name}</button>
+          {searches.data?.filter(item => (item.filters.dataset ?? (item.filters.source === 'demo' || !item.filters.source ? 'demo' : 'real')) === dataset).map(item => <div className="saved-row" key={item.id}>
+            <button className="text-button" onClick={() => { const { dataset: _dataset, ...savedFilters } = item.filters; change(savedFilters) }}>{item.name}</button>
             <button className="button icon-only" aria-label={t('delete') + ' ' + item.name} onClick={() => void action(() => api('/saved-searches/' + item.id, 'DELETE'))}>×</button>
           </div>)}
         </div>

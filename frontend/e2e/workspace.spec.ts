@@ -58,6 +58,6 @@ test('analytics and system views render on a narrow viewport', async ({ page, re
     ['profile', 'Desired salary'], ['notifications', 'Alert subscriptions'], ['health', 'Received'],
   ]) {
     await page.goto('/#' + path)
-    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    await expect(page.getByText(text, { exact: true }).first()).toBeVisible()
   }
 })

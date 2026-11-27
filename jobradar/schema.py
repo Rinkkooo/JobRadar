@@ -40,6 +40,8 @@ sources = Table(
     pk(),
     Column("name", String(40), nullable=False, unique=True),
     Column("synthetic", Boolean, nullable=False),
+    Column("enabled", Boolean),  # NULL uses the deployment default.
+    Column("retry_at", DateTime(timezone=True)),
 )
 source_policies = Table(
     "source_policies",

@@ -1,7 +1,6 @@
 import argparse
 import json
 import logging
-import os
 from datetime import UTC, datetime
 
 from jobradar.analytics import Filters, postgres_facts, sync_clickhouse
@@ -9,7 +8,7 @@ from jobradar.config import make_engine
 from jobradar.etl import ingest
 from jobradar.notifications import notify
 from jobradar.personal import get_profile, skill_gap
-from jobradar.sources import POLICIES
+from jobradar.sources import POLICIES, SourceError, check_hh_authorization
 
 
 def main():
@@ -23,8 +22,9 @@ def main():
     load.add_argument("--anchor", type=lambda s: datetime.fromisoformat(s).astimezone(UTC))
     commands.add_parser("bootstrap")
     commands.add_parser("sync")
-    commands.add_parser("match")
+    commands.add_parser("match").add_argument("--dataset", choices=("demo", "real"))
     commands.add_parser("notify")
+    commands.add_parser("check-hh-auth")
     args = parser.parse_args()
     if args.command == "ingest" and args.source == "local" and not args.path:
         parser.error("local ingestion requires --path")
@@ -47,17 +47,20 @@ def main():
         # The scheduler records counts for monitoring without exporting profile data to Airflow.
         with engine.connect() as conn:
             profile = get_profile(conn)
-            candidates = postgres_facts(conn, Filters(role=profile.role or None), active=True)
+            candidates = postgres_facts(
+                conn, Filters(role=profile.role or None, dataset=args.dataset), active=True
+            )
             summary = skill_gap(candidates, profile)
         result = {key: summary[key] for key in ("sample", "eligible", "baseline")}
     elif args.command == "notify":
         result = {"sent": notify(engine)}
+    elif args.command == "check-hh-auth":
+        try:
+            result = check_hh_authorization()
+        except SourceError as exc:
+            result = {"status": "failed", "error": exc.code}
     else:
-        result = (
-            ingest(engine, "demo")
-            if os.getenv("DEMO_ENABLED", "true") == "true"
-            else {"status": "skipped"}
-        )
+        result = ingest(engine, "demo")
     print(json.dumps(result))
     if result.get("status") == "failed":
         raise SystemExit(1)

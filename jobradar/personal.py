@@ -138,9 +138,7 @@ def assess(job, profile):
     }
     weights = profile.weights.model_dump()
     return {
-        "score": round(
-            sum(factors[k] * w for k, w in weights.items() if factors[k] is not None), 1
-        ),
+        "score": weighted_score(factors, weights),
         "known_weight": sum(w for k, w in weights.items() if factors[k] is not None),
         "geography": geography(job, profile),
         "factors": factors,
@@ -150,10 +148,14 @@ def assess(job, profile):
     }
 
 
+def weighted_score(factors, weights):
+    return round(sum(factors[k] * w for k, w in weights.items() if factors[k] is not None), 1)
+
+
 def skill_gap(rows, profile):
     # Count incremental threshold crossings when adding exactly one skill.
     lifts, sample, baseline, eligible = {}, 0, 0, 0
-    weights = profile.weights.skills
+    weights = profile.weights.model_dump()
     for job in rows:
         sample += 1
         result = assess(job, profile)
@@ -162,10 +164,11 @@ def skill_gap(rows, profile):
         eligible += 1
         if result["score"] >= profile.match_threshold:
             baseline += 1
-        elif (
-            result["missing"]
-            and result["score"] + weights / len(job["skills"]) >= profile.match_threshold
-        ):
+        elif result["missing"]:
+            gains = dict(result["factors"])
+            gains["skills"] = (len(result["matched"]) + 1) / len(set(job["skills"]))
+            if weighted_score(gains, weights) < profile.match_threshold:
+                continue
             for name in result["missing"]:
                 lifts[name] = lifts.get(name, 0) + 1
     return {
