@@ -1,7 +1,7 @@
 import { Activity, CalendarDays, CircleAlert, Database, Filter, LoaderCircle, Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { SOURCES, WORK, title } from './api'
-import type { Analytics, Filters, Point } from './api'
+import type { Analytics, Dataset, Filters, Point } from './api'
 import { Chart } from './chart'
 import type { Key, T } from './i18n'
 
@@ -14,7 +14,7 @@ export function day(value: string) {
 }
 
 export function source(value: string) {
-  return { demo: 'Demo', local: 'Local', hh: 'HeadHunter', remotive: 'Remotive' }[value] || value
+  return { demo: 'Demo', local: 'Local', hh: 'HeadHunter', remotive: 'Remotive', arbeitnow: 'Arbeitnow' }[value] || value
 }
 
 export function format(value: string, t: T) {
@@ -35,8 +35,8 @@ export function Select({ label, value = '', choices, blank, onChange }: {
   </select></label>
 }
 
-export function FilterBar({ filters, setFilters, t, roles, search = false }: {
-  filters: Filters; setFilters: (filters: Filters) => void; t: T; roles: string[]; search?: boolean
+export function FilterBar({ filters, setFilters, t, roles, dataset, search = false }: {
+  filters: Filters; setFilters: (filters: Filters) => void; t: T; roles: string[]; dataset: Dataset; search?: boolean
 }) {
   const set = (key: keyof Filters, value: string | boolean) => setFilters({ ...filters, [key]: value || undefined })
   return <div className="filter-bar panel">
@@ -45,7 +45,7 @@ export function FilterBar({ filters, setFilters, t, roles, search = false }: {
     </div></label>}
     <Select label={t('role')} value={filters.role} choices={roles} blank={t('all')} onChange={v => set('role', v)} />
     <Select label={t('country')} value={filters.country} choices={['RU', 'KG', 'KZ', 'US', 'GB', 'DE', ['INTL', t('international')]]} blank={t('all')} onChange={v => set('country', v)} />
-    <Select label={t('source')} value={filters.source} choices={SOURCES.map((s): [string, string] => [s, source(s)])} blank={t('all')} onChange={v => set('source', v)} />
+    <Select label={t('source')} value={filters.source} choices={SOURCES.filter(s => (s === 'demo') === (dataset === 'demo')).map((s): [string, string] => [s, source(s)])} blank={t('all')} onChange={v => set('source', v)} />
     <Select label={t('workFormat')} value={filters.work_format} choices={WORK.map((v): [string, string] => [v, format(v, t)])} blank={t('all')} onChange={v => set('work_format', v)} />
     <details className="advanced">
       <summary className="button"><Filter size={14} /> {t('dateRange')}</summary>

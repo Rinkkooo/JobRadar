@@ -1,4 +1,6 @@
 export const en = {
+  dataset: 'Dataset', demoData: 'Demo', realData: 'Live data', sourceControls: 'Source updates', lastSuccess: 'Last success',
+  runHistory: 'Run history', retryAt: 'Retry after', needsApproval: 'Approval or credentials required', sourcePolicy: 'Provider policy',
   overview: 'Overview', vacancies: 'Vacancies', market: 'Market analytics', salary: 'Salary analytics',
   gap: 'Skill gap', profile: 'My profile', applications: 'Application tracker', notifications: 'Notifications',
   health: 'Data health', settings: 'Settings', marketNav: 'Market', personalNav: 'Personal', systemNav: 'System',
@@ -46,6 +48,8 @@ export const en = {
 } as const
 
 export const ru: Record<keyof typeof en, string> = {
+  dataset: 'Данные', demoData: 'Демо', realData: 'Реальные', sourceControls: 'Обновление источников', lastSuccess: 'Последняя успешная загрузка',
+  runHistory: 'История запусков', retryAt: 'Повтор после', needsApproval: 'Нужны разрешение или токен', sourcePolicy: 'Условия API',
   overview: 'Обзор', vacancies: 'Вакансии', market: 'Аналитика рынка', salary: 'Аналитика зарплат',
   gap: 'Пробелы в навыках', profile: 'Мой профиль', applications: 'Трекер откликов', notifications: 'Уведомления',
   health: 'Состояние данных', settings: 'Настройки', marketNav: 'Рынок', personalNav: 'Личное', systemNav: 'Система',

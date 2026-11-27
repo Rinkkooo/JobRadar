@@ -2,7 +2,6 @@
 
 import os
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select, update
@@ -55,12 +54,6 @@ def telegram_sender(message):
     return response.is_success and response.json().get("ok") is True
 
 
-def attribution(job):
-    if job["source"] == "remotive" and urlsplit(job["url"]).hostname == "remotive.com":
-        return f"Remotive — {job['url']}"
-    return f"{job['source']} — {job['url']}"
-
-
 def prepare_alerts(engine, now=None):
     now = now or datetime.now(UTC)
     with engine.connect() as conn:
@@ -68,7 +61,9 @@ def prepare_alerts(engine, now=None):
         if not profile.alerts:
             return []
         cutoff = now - timedelta(days=1)
-        jobs = list(postgres_facts(conn, Filters(role=profile.role or None), active=True))
+        jobs = list(
+            postgres_facts(conn, Filters(role=profile.role or None, dataset="real"), active=True)
+        )
         candidates = [j for j in jobs if not j["synthetic"] and j["first_seen_at"] >= cutoff]
         failed = conn.execute(
             select(s.ingestion_runs.c.id, s.sources.c.name)
@@ -83,7 +78,8 @@ def prepare_alerts(engine, now=None):
         evaluation = assess(job, profile)
         if evaluation["geography"] == "ineligible":
             continue
-        line = f"{job['title']}\n{attribution(job)}"
+        # Keep third-party vacancy contents within JobRadar. Telegram is only a signal.
+        line = f"Vacancy #{job['id']} is available in JobRadar."
         if evaluation["geography"] == "eligible" and evaluation["score"] >= profile.match_threshold:
             matches.append(line)
             if "match" in profile.alerts:

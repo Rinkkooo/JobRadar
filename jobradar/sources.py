@@ -3,11 +3,14 @@
 import csv
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from functools import partial
+from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
 from random import Random
@@ -29,15 +32,40 @@ class Policy:
 
 POLICIES = {
     "demo": Policy(True, True, True),
-    "local": Policy(False, True, True),
+    "local": Policy(history=True),
     "hh": Policy(reference="https://api.hh.ru/openapi/redoc", cooldown_hours=4),
     "remotive": Policy(reference="https://remotive.com/remote-jobs/api", cooldown_hours=12),
+    "arbeitnow": Policy(reference="https://www.arbeitnow.com/terms/#11-api", cooldown_hours=24),
 }
 
 
+def available(source):
+    # The browser can toggle an approved integration, but cannot grant access or set credentials.
+    return source != "hh" or (
+        os.getenv("HH_POLICY_APPROVED") == "true"
+        and bool(os.getenv("HH_USER_AGENT"))
+        and bool(os.getenv("HH_ACCESS_TOKEN"))
+    )
+
+
+def enabled(source, override=None):
+    defaults = {
+        "demo": ("DEMO_ENABLED", "true"),
+        "local": ("LOCAL_ENABLED", "true"),
+        "remotive": ("REMOTIVE_ENABLED", "false"),
+        "arbeitnow": ("ARBEITNOW_ENABLED", "false"),
+        "hh": ("HH_ENABLED", "false"),
+    }
+    env, fallback = defaults[source]
+    return available(source) and (
+        override if override is not None else os.getenv(env, fallback) == "true"
+    )
+
+
 class SourceError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, *, retry_at=None):
         self.code = code
+        self.retry_at = retry_at
         super().__init__(code)
 
 
@@ -156,21 +184,23 @@ class Requester:
                 retry_after = response.headers.get("Retry-After")
                 if response.status_code != 429 and response.status_code not in (500, 502, 503, 504):
                     raise SourceError(code)
+            wait = retry_seconds(retry_after)
             if attempt + 1 == self.attempts:
                 break
-            delay = max(2**attempt, retry_seconds(retry_after))
+            delay = max(2**attempt, wait)
             if delay > 300:
                 # Yield to the next scheduled run instead of retrying ahead of the server's window.
                 break
             self.sleep(delay)
-        raise SourceError(code)
+        retry_at = datetime.now(UTC) + timedelta(seconds=wait) if wait else None
+        raise SourceError(code, retry_at=retry_at)
 
 
 def retry_seconds(header):
     if not header:
         return 0
     try:
-        return max(0, int(header))
+        return min(3153600000, max(0, int(header)))
     except ValueError:
         try:
             return max(0, (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds())
@@ -199,12 +229,19 @@ def items(payload, key):
     return payload[key]
 
 
+@dataclass(frozen=True)
+class RejectedSourceRecord:
+    reason: str
+
+
 def mapped(rows, mapper):
     for row in rows:
         try:
             yield mapper(row)
-        except (KeyError, ValueError, TypeError, AttributeError):
-            yield None
+        except SourceError as exc:
+            yield RejectedSourceRecord(exc.code)
+        except (KeyError, ValueError, TypeError, AttributeError, OSError, OverflowError) as exc:
+            yield RejectedSourceRecord(f"adapter_{type(exc).__name__}")
 
 
 def hh(request, *, roles=None, markets=None, max_pages=5):
@@ -300,10 +337,76 @@ def remotive(request):
     yield from mapped(rows, remotive_job)
 
 
+COUNTRY_NAMES = {
+    "united states": "US",
+    "usa": "US",
+    "us": "US",
+    "united kingdom": "GB",
+    "uk": "GB",
+    "canada": "CA",
+    "germany": "DE",
+    "france": "FR",
+    "india": "IN",
+    "brazil": "BR",
+    "australia": "AU",
+    "spain": "ES",
+    "poland": "PL",
+    "kazakhstan": "KZ",
+    "kyrgyzstan": "KG",
+    "russia": "RU",
+    "netherlands": "NL",
+    "portugal": "PT",
+    "mexico": "MX",
+    "colombia": "CO",
+    "argentina": "AR",
+    "philippines": "PH",
+}
+
+
+def remote_eligibility(region):
+    label = region.strip().casefold().removesuffix(" only")
+    if label in {"worldwide", "anywhere"}:
+        return []
+    parts = [part.strip() for part in label.split(",")]
+    if parts and all(part in COUNTRY_NAMES for part in parts):
+        return sorted({COUNTRY_NAMES[part] for part in parts})
+    return None
+
+
+# Retain only ranges with an explicit ISO currency and pay period.
+AMOUNT = r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k)?"
+PAY = re.compile(
+    rf"\s*(USD|EUR|GBP|CAD|AUD)\s*{AMOUNT}(?:\s*[-–]\s*{AMOUNT})?"
+    r"\s*(?:/|per\s+)\s*(hour|day|week|month|year)\s*(gross|net)?\s*",
+    re.I,
+)
+
+
+def remotive_salary(value):
+    match = PAY.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    currency, minimum, min_k, maximum, max_k, period, basis = match.groups()
+    # Omitted suffixes in mixed ranges are ambiguous, such as 80–100k.
+    if maximum and bool(min_k) != bool(max_k):
+        return None
+    low = Decimal(minimum.replace(",", "")) * (1000 if min_k else 1)
+    high = Decimal(maximum.replace(",", "")) * (1000 if max_k else 1) if maximum else None
+    if high is not None and high < low:
+        return None
+    return {
+        "minimum": low,
+        "maximum": high,
+        "currency": currency.upper(),
+        "period": period.lower(),
+        "gross": basis.lower() == "gross" if basis else None,
+    }
+
+
 def remotive_job(row):
     url = urlsplit(row["url"])
     if url.scheme != "https" or url.hostname not in {"remotive.com", "www.remotive.com"}:
-        raise ValueError("original Remotive URL required")
+        raise SourceError("invalid_remotive_origin")
     value = datetime.fromisoformat(row["publication_date"])
     region = row.get("candidate_required_location") or ""
     return {
@@ -313,32 +416,102 @@ def remotive_job(row):
         "url": row["url"],
         "published_at": (value if value.tzinfo else value.replace(tzinfo=UTC)).isoformat(),
         "region": region,
-        "eligible_countries": [] if region.casefold() in {"worldwide", "anywhere"} else None,
+        "eligible_countries": remote_eligibility(region),
         "work_format": "remote",
         "description": plain_text(row.get("description")),
-        # Salary is free text and often omits currency, basis, or period.
+        "salary": remotive_salary(row.get("salary")),
     }
 
 
+ARBEITNOW_HOSTS = {
+    "arbeitnow.com",
+    "arbeitnow.co.uk",
+    "arbeitnow.fr",
+    "arbeitnow.ch",
+    "arbeitnow.nl",
+}
+
+
+def arbeitnow_job(row):
+    url = urlsplit(row["url"])
+    host = (url.hostname or "").removeprefix("www.")
+    if url.scheme != "https" or host not in ARBEITNOW_HOSTS or url.port not in (None, 443):
+        raise SourceError("invalid_arbeitnow_origin")
+    if type(row["remote"]) is not bool or type(row["created_at"]) is not int:
+        raise SourceError("invalid_arbeitnow_format_or_timestamp")
+    region = row.get("location") or ""
+    geography = COUNTRY_NAMES.get(region.casefold())
+    if region.casefold() in {
+        "berlin",
+        "hamburg",
+        "munich",
+        "münchen",
+        "frankfurt",
+        "cologne",
+        "köln",
+        "stuttgart",
+        "düsseldorf",
+        "leipzig",
+        "bremen",
+    }:
+        geography = "DE"
+    slug = row["slug"]
+    if not isinstance(slug, str) or not slug.strip():
+        raise SourceError("invalid_arbeitnow_slug")
+    # Preserve already imported German identities. Regional domains can reuse a slug.
+    identity = slug if host == "arbeitnow.com" else f"{host}:{sha256(slug.encode()).hexdigest()}"
+    return {
+        "external_id": identity,
+        "title": row["title"],
+        "employer": row["company_name"],
+        "url": row["url"],
+        "published_at": datetime.fromtimestamp(row["created_at"], UTC),
+        "region": region,
+        "country": geography,
+        # A remote flag describes the arrangement. It supplies no verified candidate eligibility.
+        "work_format": "remote" if row["remote"] else "unknown",
+        "description": plain_text(row.get("description")),
+        "skills": row.get("tags") or [],
+    }
+
+
+def arbeitnow(request):
+    # The rolling first page is a bounded cohort. Never infer closure from it.
+    payload = request.get("https://www.arbeitnow.com/api/job-board-api")
+    yield from mapped(items(payload, "data"), arbeitnow_job)
+
+
+def hh_headers():
+    if not available("hh"):
+        raise SourceError("hh_registration_and_policy_required")
+    return {
+        "HH-User-Agent": os.environ["HH_USER_AGENT"],
+        "Authorization": f"Bearer {os.environ['HH_ACCESS_TOKEN']}",
+    }
+
+
+def check_hh_authorization():
+    # Check the application token without persisting or logging the identity response.
+    headers = hh_headers()
+    with httpx.Client(timeout=10, headers=headers, trust_env=False) as client:
+        try:
+            response = client.get("https://api.hh.ru/me")
+        except httpx.TransportError as exc:
+            raise SourceError("transport_unavailable") from exc
+    if not response.is_success:
+        raise SourceError(f"http_{response.status_code}")
+    return {"status": "success", "http_status": response.status_code}
+
+
 def external_rows(source):
-    headers = {}
-    if source == "hh":
-        if not all(
-            os.getenv(key) for key in ("HH_POLICY_APPROVED", "HH_USER_AGENT", "HH_ACCESS_TOKEN")
-        ) or (os.getenv("HH_POLICY_APPROVED") != "true"):
-            raise SourceError("hh_registration_and_policy_required")
-        headers = {
-            "HH-User-Agent": os.environ["HH_USER_AGENT"],
-            "Authorization": f"Bearer {os.environ['HH_ACCESS_TOKEN']}",
-        }
-    elif os.getenv("REMOTIVE_ENABLED") != "true":
-        raise SourceError("remotive_disabled")
+    headers = hh_headers() if source == "hh" else {}
+    adapters = {"hh": hh, "remotive": remotive, "arbeitnow": arbeitnow}
     with httpx.Client(
         timeout=httpx.Timeout(20, connect=5), headers=headers, trust_env=False
     ) as client:
         request = Requester(
             client,
-            interval=60 if source == "remotive" else 1,
-            attempts=2 if source == "remotive" else 3,
+            interval=1 if source == "hh" else 60,
+            attempts={"hh": 3, "remotive": 2, "arbeitnow": 1}[source],
         )
-        yield from (hh(request) if source == "hh" else remotive(request))
+        yield from adapters[source](request)

@@ -1,10 +1,11 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from jobradar import schema as s
 from jobradar.analytics import Filters, clickhouse_facts, metrics, postgres_facts, sync_clickhouse
@@ -82,12 +83,14 @@ def test_cross_source_duplicate_and_policy(db, record):
     )
     ingest(db, "hh", rows=[{**record, "url": record["url"] + "?utm_source=somewhere"}])
     with db.connect() as conn:
-        assert len(list(postgres_facts(conn, Filters()))) == 2
+        assert len(list(postgres_facts(conn, Filters(dataset="real")))) == 2
     assert count(db, s.vacancies) == 3
     assert count(db, s.vacancy_versions) == 2
     ingest(db, "local", rows=[{**record, "active": False}])
     with db.connect() as conn:
-        assert {row["source"] for row in postgres_facts(conn, Filters(), active=True)} == {
+        assert {
+            row["source"] for row in postgres_facts(conn, Filters(dataset="real"), active=True)
+        } == {
             "hh",
             "local",
         }
@@ -115,6 +118,7 @@ def test_api_persistence_filtering_and_security(db, record, monkeypatch):
 
     monkeypatch.setattr(api, "engine", db)
     monkeypatch.setenv("JOBRADAR_API_TOKEN", "fixture-token")
+    monkeypatch.setenv("JOBRADAR_DATASET", "real")
     ingest(
         db,
         "local",
@@ -176,17 +180,19 @@ def test_api_persistence_filtering_and_security(db, record, monkeypatch):
         assert len(client.get("/api/saved-searches").json()) == 1
 
 
-def test_clickhouse_snapshot_matches_postgres(db):
+def test_clickhouse_snapshot_matches_postgres(db, record):
     if os.getenv("TEST_CLICKHOUSE") != "1":
         pytest.skip("Set TEST_CLICKHOUSE=1 with a disposable ClickHouse database")
     if not os.environ.get("CLICKHOUSE_DB", "").endswith("_test"):
         pytest.fail("The ClickHouse test database name must end in _test")
     ingest(db, "demo", count=90)
+    ingest(db, "local", rows=[record])
     sync_clickhouse(db)
     for filters in (
         Filters(),
         Filters(role="Data Analyst"),
         Filters(country="KG", salary_only=True),
+        Filters(dataset="real"),
     ):
         projected, stamp = clickhouse_facts(filters)
         assert stamp is not None
@@ -195,3 +201,86 @@ def test_clickhouse_snapshot_matches_postgres(db):
     sync_clickhouse(db)
     rows, _ = clickhouse_facts(Filters())
     assert len(rows) == 90
+
+
+def test_cohort_and_duplicate_controls(db, record, monkeypatch):
+    from jobradar import api
+
+    monkeypatch.setattr(api, "engine", db)
+    monkeypatch.delenv("HH_POLICY_APPROVED", raising=False)
+    monkeypatch.delenv("REMOTIVE_ENABLED", raising=False)
+    ingest(db, "demo", rows=[record])
+    ingest(
+        db,
+        "local",
+        rows=[
+            record,
+            {
+                **record,
+                "external_id": "second-id",
+                "url": record["url"] + "?utm_source=demo",
+            },
+        ],
+    )
+    with TestClient(api.app, base_url="http://localhost") as client:
+        for dataset, expected in (("demo", ["demo"]), ("real", ["local"])):
+            value = client.get("/api/analytics", params={"dataset": dataset}).json()
+            assert value["sample"] == 1 and value["sources"] == expected
+        assert (
+            client.get("/api/analytics", params={"dataset": "demo", "source": "local"}).json()[
+                "sample"
+            ]
+            == 0
+        )
+        assert client.put("/api/settings/sources/hh", json={"enabled": True}).status_code == 409
+        assert (
+            client.put("/api/settings/sources/remotive", json={"enabled": True}).status_code == 200
+        )
+        assert client.put("/api/settings/sources/local", json={"enabled": False}).status_code == 200
+        assert ingest(db, "local", path="never-read.json")["reason"] == "source_disabled"
+        health = client.get("/api/data-health?limit=1").json()
+        info = {item["name"]: item for item in health["sources"]}
+        assert info["local"]["last_success"] and info["local"]["last_run"]["received"] == 2
+        assert info["remotive"]["enabled"] and info["remotive"]["last_run"] is None
+        assert not info["hh"]["available"]
+
+
+def test_live_snapshot_lifecycle_and_retry_gate(db, record, monkeypatch):
+    from jobradar import etl
+
+    base = dict(record, url="https://remotive.com/remote-jobs/data/first")
+    next_record = dict(base, external_id="next", url="https://remotive.com/remote-jobs/data/next")
+    monkeypatch.setenv("REMOTIVE_ENABLED", "true")
+    monkeypatch.setattr(etl, "external_rows", lambda _: iter([base, next_record]))
+    assert ingest(db, "remotive")["changed"] == 2
+    assert ingest(db, "remotive")["reason"] == "source_cooldown"
+
+    def advance():
+        with db.begin() as conn:
+            conn.execute(
+                update(s.ingestion_runs).values(started_at=datetime.now(UTC) - timedelta(days=1))
+            )
+
+    advance()
+
+    def partial(_):
+        yield next_record
+        raise SourceError("http_429", retry_at=datetime.now(UTC) + timedelta(days=2))
+
+    monkeypatch.setattr(etl, "external_rows", partial)
+    assert ingest(db, "remotive")["status"] == "partial"
+    with db.connect() as conn:
+        assert sum(conn.scalars(select(s.vacancies.c.active))) == 2
+    advance()
+    assert ingest(db, "remotive")["reason"] == "provider_retry_after"
+    with db.begin() as conn:
+        conn.execute(update(s.sources).values(retry_at=None))
+    monkeypatch.setattr(etl, "external_rows", lambda _: iter([next_record]))
+    assert ingest(db, "remotive")["changed"] == 1
+    with db.connect() as conn:
+        assert sum(conn.scalars(select(s.vacancies.c.active))) == 1
+    advance()
+    monkeypatch.setattr(etl, "external_rows", lambda _: iter([base, next_record]))
+    assert ingest(db, "remotive")["changed"] == 1
+    with db.connect() as conn:
+        assert sum(conn.scalars(select(s.vacancies.c.active))) == 2

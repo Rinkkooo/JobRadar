@@ -109,3 +109,21 @@ def test_metrics_cohorts_quartiles_and_nulls(record):
     assert result["remote"] == {"count": 7, "known": 7, "share": 1}
     assert result["facets"]["skills"][0]["count"] == 8
     assert metrics([], Filters())["remote"]["share"] is None
+
+
+def test_skill_gap_uses_the_same_rounding_as_match():
+    job = {
+        "skills": ["SQL", "Python", "Airflow"],
+        "work_format": "remote",
+        "eligible_countries": [],
+        "experience_years": None,
+        "english": None,
+    }
+    profile = Profile(
+        skills=["SQL", "Python"],
+        match_threshold=2,
+        weights={"skills": 2, "experience": 98, "salary": 0, "work_format": 0, "english": 0},
+    )
+    assert assess(job, profile)["score"] == 1.3
+    assert assess(job, profile.model_copy(update={"skills": job["skills"]}))["score"] == 2
+    assert skill_gap([job], profile)["skills"] == [{"label": "Airflow", "count": 1}]

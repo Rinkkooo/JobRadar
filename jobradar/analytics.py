@@ -12,6 +12,8 @@ from sqlalchemy import select, text
 
 from jobradar import schema as s
 
+Dataset = Literal["demo", "real"]
+
 FACTS_SQL = """
 SELECT v.id, v.title, v.role, v.url, v.level, v.work_format, v.experience_years,
        v.english, v.eligible_countries, v.published_at, v.first_seen_at, v.active,
@@ -61,10 +63,20 @@ C = FACTS.c
 
 
 class Filters(BaseModel):
-    q: str = Field(default="", max_length=160)
-    role: str | None = Field(default=None, max_length=100)
-    country: str | None = Field(default=None, max_length=8)
-    source: Literal["demo", "local", "hh", "remotive"] | None = None
+    q: str = Field(default="", max_length=160, pattern=r"^[^\x00]*$")
+    role: str | None = Field(default=None, max_length=100, pattern=r"^[^\x00]*$")
+    country: str | None = Field(default=None, max_length=8, pattern=r"^[^\x00]*$")
+    source: Literal["demo", "local", "hh", "remotive", "arbeitnow"] | None = None
+    dataset: Dataset | None = None
+
+    @property
+    def cohort(self):
+        if self.dataset:
+            return self.dataset
+        if self.source:
+            return "demo" if self.source == "demo" else "real"
+        return "real" if os.getenv("JOBRADAR_DATASET") == "real" else "demo"
+
     work_format: Literal["remote", "onsite", "hybrid", "unknown"] | None = None
     start: date | None = None
     end: date | None = None
@@ -78,7 +90,7 @@ class Filters(BaseModel):
 
 
 def filter_sql(filters, *, active=None):
-    conditions = [C.duplicate_of.is_(None)]
+    conditions = [C.duplicate_of.is_(None), C.synthetic.is_(filters.cohort == "demo")]
     if active is not None:
         conditions.append(C.active.is_(active))
     if filters.q:
@@ -153,7 +165,10 @@ def sync_clickhouse(engine):
 
 
 def clickhouse_facts(filters):
-    params, clauses = {}, []
+    params, clauses = (
+        {"synthetic": int(filters.cohort == "demo")},
+        ["synthetic = {synthetic:UInt8}"],
+    )
     for key in ("role", "country", "source", "work_format"):
         if (value := getattr(filters, key)) is not None:
             params[key] = "" if key == "country" and value == "INTL" else value

@@ -17,6 +17,7 @@ from jobradar import schema as s
 from jobradar.analytics import (
     FACTS,
     C,
+    Dataset,
     Filters,
     ch_client,
     clickhouse_facts,
@@ -34,6 +35,7 @@ from jobradar.personal import (
     put_profile,
     skill_gap,
 )
+from jobradar.sources import POLICIES, available, enabled
 
 app = FastAPI(
     title="JobRadar",
@@ -54,7 +56,7 @@ bearer = HTTPBearer(auto_error=False)
 
 @app.middleware("http")
 async def private_api(request: Request, call_next):
-    path = request.url.path
+    path = request.scope["path"]
     if path.startswith("/api/"):
         public = path in {
             "/api/health",
@@ -64,6 +66,13 @@ async def private_api(request: Request, call_next):
             "/api/redoc",
         }
         token = os.getenv("JOBRADAR_API_TOKEN", "")
+        if (
+            not public
+            and not token
+            and request.headers.get("host", "").partition(":")[0].lower()
+            not in {"localhost", "127.0.0.1"}
+        ):
+            return JSONResponse({"detail": "Authentication required for this host"}, 401)
         if token and not public:
             credentials: HTTPAuthorizationCredentials | None = await bearer(request)
             if not credentials or not compare_digest(
@@ -76,9 +85,13 @@ async def private_api(request: Request, call_next):
                 )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             origin = request.headers.get("origin")
-            if (origin and urlsplit(origin).netloc != request.headers.get("host")) or (
-                request.headers.get("sec-fetch-site") == "cross-site"
-            ):
+            try:
+                allowed_origin = not origin or urlsplit(origin).netloc == request.headers.get(
+                    "host"
+                )
+            except ValueError:
+                allowed_origin = False
+            if not allowed_origin or (request.headers.get("sec-fetch-site") == "cross-site"):
                 return JSONResponse({"detail": "Cross-site write denied"}, 403)
             # Read a bounded stream even when Content-Length is absent or inaccurate.
             data = bytearray()
@@ -112,15 +125,63 @@ def ready():
     return {"status": "ready"}
 
 
+def source_settings(conn):
+    controls = {
+        row.name: row
+        for row in conn.execute(select(s.sources.c.name, s.sources.c.enabled, s.sources.c.retry_at))
+    }
+    return [
+        {
+            "name": name,
+            "enabled": enabled(name, row.enabled if (row := controls.get(name)) else None),
+            "available": available(name),
+            "retry_at": row.retry_at if row else None,
+            "synthetic": policy.synthetic,
+            "cooldown_hours": policy.cooldown_hours,
+            "policy": policy.reference,
+        }
+        for name, policy in POLICIES.items()
+    ]
+
+
 @api.get("/settings")
 def settings():
+    with engine.connect() as conn:
+        sources = source_settings(conn)
     return {
+        "dataset": Filters().cohort,
+        "sources": sources,
         "roles": configured_roles(),
         "analytics_engines": ["postgres", "clickhouse"]
         if os.getenv("CLICKHOUSE_ENABLED") == "true"
         else ["postgres"],
         "telegram_enabled": os.getenv("TELEGRAM_ENABLED") == "true",
     }
+
+
+class SourceControl(BaseModel):
+    enabled: bool
+
+
+@api.put("/settings/sources/{name}")
+def update_source(name: str, payload: SourceControl):
+    if name not in POLICIES:
+        raise HTTPException(404, "Unknown source")
+    if payload.enabled and not available(name):
+        raise HTTPException(409, "Source approval or credentials required")
+    with engine.begin() as conn:
+        statement = insert(s.sources).values(
+            name=name,
+            synthetic=POLICIES[name].synthetic,
+            enabled=payload.enabled,
+        )
+        conn.execute(
+            statement.on_conflict_do_update(
+                index_elements=["name"],
+                set_={"enabled": statement.excluded.enabled},
+            )
+        )
+    return {"name": name, "enabled": payload.enabled}
 
 
 class VacancyQuery(Filters):
@@ -254,7 +315,7 @@ def remove_favorite(vacancy_id: int):
 
 
 class SavedSearch(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00]*$")
     filters: Filters
 
 
@@ -300,7 +361,7 @@ def delete_search(search_id: int):
 
 class Application(BaseModel):
     stage: Literal["planned", "applied", "interview", "offer", "closed"] = "planned"
-    notes: str = Field(default="", max_length=4000)
+    notes: str = Field(default="", max_length=4000, pattern=r"^[^\x00]*$")
 
 
 @api.put("/applications/{vacancy_id}/plan", status_code=204)
@@ -317,7 +378,12 @@ def plan_application(vacancy_id: int):
 
 
 @api.get("/applications")
-def applications(limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
+def applications(
+    limit: int = Query(100, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1_000_000),
+    dataset: Dataset | None = None,
+):
+    synthetic = Filters(dataset=dataset).cohort == "demo"
     with engine.connect() as conn:
         return [
             dict(row)
@@ -330,7 +396,8 @@ def applications(limit: int = Query(100, ge=1, le=100), offset: int = Query(0, g
                 )
                 .join(s.vacancies, s.vacancies.c.id == s.applications.c.vacancy_id)
                 .join(s.employers, s.vacancies.c.employer_id == s.employers.c.id)
-                .where(s.applications.c.user_id == PROFILE_ID)
+                .join(s.sources, s.sources.c.id == s.vacancies.c.source_id)
+                .where(s.applications.c.user_id == PROFILE_ID, s.sources.c.synthetic.is_(synthetic))
                 .order_by(s.applications.c.updated_at.desc(), s.applications.c.vacancy_id)
                 .limit(limit)
                 .offset(offset)
@@ -383,15 +450,59 @@ def data_health(limit: int = Query(30, ge=1, le=100)):
             .mappings()
             .all()
         )
-        ids = [row["id"] for row in runs]
+        sources = source_settings(conn)
+        table = s.ingestion_runs
+        latest = {
+            row["source"]: dict(row)
+            for row in conn.execute(
+                select(table, s.sources.c.name.label("source"))
+                .join(s.sources)
+                .distinct(table.c.source_id)
+                .order_by(table.c.source_id, table.c.id.desc())
+            ).mappings()
+        }
+        last_success = dict(
+            conn.execute(
+                select(s.sources.c.name, func.max(table.c.finished_at))
+                .join(table)
+                .where(table.c.status == "success")
+                .group_by(s.sources.c.name)
+            )
+            .tuples()
+            .all()
+        )
+        ids = {row["id"] for row in [*runs, *latest.values()]}
         errors = {}
         for error in conn.execute(
             select(s.ingestion_errors).where(s.ingestion_errors.c.run_id.in_(ids))
         ):
             errors.setdefault(error.run_id, []).append(error.code)
+        rejected = s.rejected_records
+        reasons = {}
+        for row in conn.execute(
+            select(rejected.c.run_id, rejected.c.reason, func.count().label("count"))
+            .where(rejected.c.run_id.in_(ids))
+            .group_by(rejected.c.run_id, rejected.c.reason)
+            .order_by(rejected.c.reason)
+        ):
+            reasons.setdefault(row.run_id, {})[row.reason] = row.count
+        details = {
+            row["id"]: dict(
+                row, errors=errors.get(row["id"], []), rejections=reasons.get(row["id"], {})
+            )
+            for row in [*runs, *latest.values()]
+        }
         warehouse = conn.scalar(text("SELECT current_database()"))
     return {
-        "runs": [dict(row, errors=errors.get(row["id"], [])) for row in runs],
+        "sources": [
+            dict(
+                source,
+                last_success=last_success.get(source["name"]),
+                last_run=(details[last["id"]] if (last := latest.get(source["name"])) else None),
+            )
+            for source in sources
+        ],
+        "runs": [details[row["id"]] for row in runs],
         "database": warehouse,
         "clickhouse_configured": os.getenv("CLICKHOUSE_ENABLED") == "true",
     }
