@@ -1,10 +1,21 @@
 # JobRadar
 
+![CI](https://github.com/Rinkkooo/JobRadar/actions/workflows/ci.yml/badge.svg)
+
 JobRadar is a personal workspace for collecting job postings, analysing a defined sample, and tracking applications. It covers configurable data and engineering roles in Russia, Kyrgyzstan, Kazakhstan, and the international remote market.
 
 ![JobRadar overview running against the synthetic dataset](docs/screenshots/overview.png)
 
 The [dark-theme vacancy search](docs/screenshots/vacancies-dark.png) shows the role filter, salary provenance and application actions.
+
+## Project highlights
+
+- Python ETL with source adapters, data validation, replay-safe ingestion and vacancy history.
+- PostgreSQL for operational data and ClickHouse for analytical snapshots, orchestrated by Airflow in the full stack.
+- FastAPI and React/TypeScript workspace with salary analytics, explainable matching and application tracking.
+- Reproducible synthetic dataset, integration tests, browser tests and documented benchmarks.
+
+This is a local, personal-use project, not a hosted multi-user service. Live feeds are restricted by provider policies; HeadHunter requires approved credentials. Salary coverage depends on the source, and currency conversion is not implemented. See the [technical audit](docs/technical-audit.md) for verified limitations.
 
 ## Quick start
 
