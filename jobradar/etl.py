@@ -7,8 +7,10 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from itertools import batched
 
+from psycopg import sql
+from psycopg.types.json import Json
 from pydantic import ValidationError
-from sqlalchemy import and_, delete, func, select, text, tuple_, update
+from sqlalchemy import JSON, and_, delete, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from jobradar import schema as s
@@ -34,8 +36,21 @@ def log_run(source, run_id, status, **details):
 
 
 def insert_rows(conn, table, rows):
-    if rows:
+    if not rows:
+        return
+    if len(rows) < 100:
         conn.execute(insert(table), rows)
+        return
+    # COPY streams append-only batch rows within the caller's existing transaction.
+    # SQL identifiers come from metadata, and psycopg adapts each row's values.
+    columns = tuple(rows[0])
+    json_keys = {key for key in columns if isinstance(table.c[key].type, JSON)}
+    statement = sql.SQL("COPY {} ({}) FROM STDIN").format(
+        sql.Identifier(table.name), sql.SQL(", ").join(map(sql.Identifier, columns))
+    )
+    with conn.connection.driver_connection.cursor() as cursor, cursor.copy(statement) as copy:
+        for row in rows:
+            copy.write_row([Json(row[key]) if key in json_keys else row[key] for key in columns])
 
 
 def dimensions(conn, entries):
@@ -249,8 +264,8 @@ def transform_load(conn, source, source_id, run_id, rows, policy):
             received += 1
             try:
                 job = JobInput.model_validate(raw)
-                # PostgreSQL text/JSON cannot represent NUL in text or JSONB conversions.
-                if "\x00" in str(job) or any(
+                # PostgreSQL text columns cannot represent NUL.
+                if any(
                     "\x00" in value
                     for value in (job.title, job.employer, job.external_id, job.region)
                 ):
@@ -371,7 +386,7 @@ def ingest_locked(conn, source, policy, rows, path, count, seed, anchor):
                     s.ingestion_runs.c.status == "running",
                 )
             )
-            .values(status="interrupted", finished_at=func.now())
+            .values(status="interrupted", finished_at=func.clock_timestamp())
         )
         run_id = conn.scalar(
             insert(s.ingestion_runs)
@@ -404,7 +419,7 @@ def ingest_locked(conn, source, policy, rows, path, count, seed, anchor):
             conn.execute(
                 update(s.ingestion_runs)
                 .where(s.ingestion_runs.c.id == run_id)
-                .values(**result, finished_at=func.now())
+                .values(**result, finished_at=func.clock_timestamp())
             )
     except Exception as exc:
         with conn.begin():
@@ -412,7 +427,7 @@ def ingest_locked(conn, source, policy, rows, path, count, seed, anchor):
             conn.execute(
                 update(s.ingestion_runs)
                 .where(s.ingestion_runs.c.id == run_id)
-                .values(status="failed", finished_at=func.now())
+                .values(status="failed", finished_at=func.clock_timestamp())
             )
         log_run(source, run_id, "failed", error=type(exc).__name__)
         raise
