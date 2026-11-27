@@ -1,0 +1,97 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8-alpine@sha256:87e0a5b72f5465b18eacca7c76850e7ff551c9795c50e451f5646299e5e24146
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-jobradar}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-jobradar}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-jobradar-ch-local}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    environment:
+      CLICKHOUSE_ENABLED: "true"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      warehouse-bootstrap:
+        condition: service_completed_successfully
+
+  warehouse-bootstrap:
+    image: jobradar-api:local
+    build: .
+    command: ["python", "-m", "jobradar.cli", "sync"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-jobradar}
+      POSTGRES_DB: ${POSTGRES_DB:-jobradar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobradar-local}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-jobradar}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-jobradar}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-jobradar-ch-local}
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+
+  airflow:
+    build:
+      context: .
+      dockerfile: docker/Airflow.Dockerfile
+    command: standalone
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8091}:8080"
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+      AIRFLOW__API__WORKERS: "1"
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-jobradar}
+      POSTGRES_DB: ${POSTGRES_DB:-jobradar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobradar-local}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-jobradar}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-jobradar}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-jobradar-ch-local}
+      DEMO_ENABLED: ${DEMO_ENABLED:-true}
+      JOBRADAR_ROLES: ${JOBRADAR_ROLES:-}
+      HH_POLICY_APPROVED: ${HH_POLICY_APPROVED:-false}
+      HH_USER_AGENT: ${HH_USER_AGENT:-}
+      HH_ACCESS_TOKEN: ${HH_ACCESS_TOKEN:-}
+      REMOTIVE_ENABLED: ${REMOTIVE_ENABLED:-false}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - airflow_state:/opt/airflow
+      - ./imports:/imports:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json; from urllib.request import urlopen;
+          report = json.load(urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=4));
+          assert all(report[key]['status'] == 'healthy' for key in ('metadatabase', 'scheduler', 'dag_processor'))
+      interval: 10s
+      timeout: 5s
+      retries: 18
+    restart: unless-stopped
+
+volumes:
+  chdata:
+  airflow_state:

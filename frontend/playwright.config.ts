@@ -1,0 +1,11 @@
+import { defineConfig, devices } from '@playwright/test'
+
+export default defineConfig({
+  testDir: './e2e', workers: 1, timeout: 45_000,
+  use: {
+    ...devices['Desktop Chrome'],
+    baseURL: process.env.E2E_URL || 'http://localhost:8090',
+    ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}),
+    trace: 'retain-on-failure',
+  },
+})
