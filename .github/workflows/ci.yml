@@ -1,0 +1,90 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:44c4ee9810eff91f7eab4d822642e01115b1a9eccce4bcbdde7604752d68eac6
+        env:
+          POSTGRES_USER: jobradar
+          POSTGRES_PASSWORD: jobradar-local
+          POSTGRES_DB: jobradar_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jobradar -d jobradar_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8-alpine@sha256:87e0a5b72f5465b18eacca7c76850e7ff551c9795c50e451f5646299e5e24146
+        env:
+          CLICKHOUSE_USER: jobradar
+          CLICKHOUSE_PASSWORD: jobradar-ch-local
+          CLICKHOUSE_DB: jobradar_test
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "wget -q -O /dev/null http://127.0.0.1:8123/ping"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://jobradar:jobradar-local@localhost:5432/jobradar_test
+      DATABASE_URL: postgresql+psycopg://jobradar:jobradar-local@localhost:5432/jobradar_test
+      TEST_CLICKHOUSE: "1"
+      CLICKHOUSE_DB: jobradar_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: python -m pip install -r requirements-dev.lock
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+      - run: alembic check
+      - run: pip-audit --no-deps -r requirements.lock
+
+  compose-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact /repo
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm audit --audit-level=low
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: docker compose -f compose.yaml -f compose.full.yaml up --build -d --wait --wait-timeout 360
+      - run: docker compose -f compose.yaml -f compose.full.yaml exec -T airflow airflow dags test jobradar_demo
+      - run: npm run test:e2e
+        working-directory: frontend
+      - if: failure()
+        run: docker compose -f compose.yaml -f compose.full.yaml logs --tail 150
+      - if: always()
+        run: docker compose -f compose.yaml -f compose.full.yaml down

@@ -1,0 +1,81 @@
+name: jobradar
+
+x-app-env: &app-env
+  POSTGRES_HOST: db
+  POSTGRES_USER: ${POSTGRES_USER:-jobradar}
+  POSTGRES_DB: ${POSTGRES_DB:-jobradar}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobradar-local}
+  DEMO_ENABLED: ${DEMO_ENABLED:-true}
+  JOBRADAR_ROLES: ${JOBRADAR_ROLES:-}
+  HH_POLICY_APPROVED: ${HH_POLICY_APPROVED:-false}
+  HH_USER_AGENT: ${HH_USER_AGENT:-}
+  HH_ACCESS_TOKEN: ${HH_ACCESS_TOKEN:-}
+  REMOTIVE_ENABLED: ${REMOTIVE_ENABLED:-false}
+  TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_DB: ${CLICKHOUSE_DB:-jobradar}
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-jobradar}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-jobradar-ch-local}
+
+services:
+  db:
+    image: postgres:16-alpine@sha256:44c4ee9810eff91f7eab4d822642e01115b1a9eccce4bcbdde7604752d68eac6
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobradar}
+      POSTGRES_DB: ${POSTGRES_DB:-jobradar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobradar-local}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  bootstrap:
+    image: jobradar-api:local
+    build: .
+    environment: *app-env
+    command: ["sh", "-ec", "alembic upgrade head && python -m jobradar.cli bootstrap"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: jobradar-api:local
+    build: .
+    environment:
+      <<: *app-env
+      JOBRADAR_API_TOKEN: ${JOBRADAR_API_TOKEN:-}
+      JOBRADAR_ALLOWED_HOSTS: ${JOBRADAR_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    volumes:
+      - ./imports:/imports:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/ready', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 18
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8090}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  pgdata:
