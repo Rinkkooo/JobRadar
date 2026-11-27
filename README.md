@@ -68,7 +68,7 @@ JSON accepts an array of canonical records. CSV uses the same field names and JS
 
 ## Architecture and operation
 
-See [architecture, data model and metrics](docs/architecture.md) and [source policies and operations](docs/operations.md). API routes live under `/api`. Use [OpenAPI JSON](http://localhost:8090/api/openapi.json) for programmatic discovery.
+See [architecture, data model and metrics](docs/architecture.md), [source policies and operations](docs/operations.md), and [verification and benchmarks](docs/verification.md). API routes live under `/api`. Use [OpenAPI JSON](http://localhost:8090/api/openapi.json) for programmatic discovery.
 
 | Workflow | Endpoint |
 | --- | --- |

@@ -85,6 +85,6 @@ jobs:
       - run: npm run test:e2e
         working-directory: frontend
       - if: failure()
-        run: docker compose -f compose.yaml -f compose.full.yaml logs --tail 150
+        run: docker compose -f compose.yaml -f compose.full.yaml logs --tail 150 bootstrap warehouse-bootstrap api web db clickhouse
       - if: always()
         run: docker compose -f compose.yaml -f compose.full.yaml down
