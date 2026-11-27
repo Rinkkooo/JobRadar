@@ -43,6 +43,17 @@ test('analytics and system views render on a narrow viewport', async ({ page, re
   await page.setViewportSize({ width: 420, height: 900 })
   await page.goto('/#settings')
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  const local = page.getByRole('checkbox', { name: 'Local', exact: true })
+  const wasEnabled = await local.isChecked()
+  try {
+    await local.click()
+    await expect.poll(async () => {
+      const updated = await (await request.get('/api/settings')).json()
+      return updated.sources.find((item: { name: string }) => item.name === 'local').enabled
+    }).toBe(!wasEnabled)
+  } finally {
+    await request.put('/api/settings/sources/local', { data: { enabled: wasEnabled } })
+  }
   if (config.analytics_engines.includes('clickhouse')) {
     await page.getByRole('combobox', { name: 'Analytics engine' }).selectOption('clickhouse')
   }
