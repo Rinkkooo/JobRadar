@@ -146,9 +146,14 @@ legend { font-weight: 660; padding: 0 6px; }
 }
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
+  .topbar { gap: 8px; }
+  .crumbs { min-width: 0; }
+  .crumbs > span { display: none; }
+  .crumbs strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top-actions { flex-shrink: 0; }
   .sidebar { position: fixed; z-index: 18; width: 225px; translate: -100% 0; transition: translate .18s ease; }
   .sidebar.open { translate: 0 0; }
-  .mobile-menu { display: inline-flex; }
+  .mobile-menu { display: inline-flex; flex-shrink: 0; }
   .mobile-backdrop { display: block; position: fixed; z-index: 17; inset: 0; background: #11182788; border: 0; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-grid, .lower-grid, .equal, .application-grid { grid-template-columns: minmax(0, 1fr); }
