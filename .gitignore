@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.*_cache/
+.coverage
+node_modules/
+dist/
+test-results/
+playwright-report/
+artifacts/
+imports/*
+!imports/.gitkeep
+*.dump
